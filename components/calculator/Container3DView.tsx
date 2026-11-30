@@ -1,7 +1,9 @@
 'use client';
 
 import { PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { applyPositions, CONTAINERS, footprintLength, packPallets, PlacedPallet, stackWarnings } from '@/lib/engine/floorPlan';
+import {
+  applyPositions, CONTAINERS, floorLayout, footprintLength, packPallets, PlacedPallet, stackWarnings,
+} from '@/lib/engine/floorPlan';
 import { PALLET_BASE_HEIGHT_MM } from '@/lib/constants';
 import { familyColorMap } from '@/lib/familyColors';
 import { PalletLayer, PalletPlan, PalletPositions, ShipmentResult } from '@/lib/types';
@@ -21,6 +23,8 @@ interface Props {
 }
 
 const OVERFLOW_COLOR = '#ef4444';
+// Pallets outside the container are see-through, so the container's load reads first
+const OVERFLOW_OPACITY = 0.4;
 // Top pallet of a stack over a weight or clearance limit
 const OVERLOAD_COLOR = '#f97316';
 // The part of a stack above the container ceiling: see-through red
@@ -188,12 +192,18 @@ export default function Container3DView({ pallets, recommendation, placed: saved
   }, [recommendation, isLcl, pallets]);
   const container = CONTAINERS[containerKey];
 
+  // Same footprints as the floor plan: a split shipment shows every pallet, those
+  // outside the one container past its end
+  const layout = useMemo(
+    () => floorLayout(pallets, recommendation, savedPlaced),
+    [pallets, recommendation, savedPlaced],
+  );
+  const split = layout?.split ?? false;
   const placed = useMemo(
-    () => {
-      const auto = (isLcl ? null : savedPlaced) ?? packPallets(pallets, container.LENGTH);
-      return isLcl ? auto : applyPositions(auto, palletPositions, container.LENGTH);
-    },
-    [isLcl, savedPlaced, pallets, container.LENGTH, palletPositions],
+    () => (layout
+      ? applyPositions(layout.placed, palletPositions, layout.containerLength)
+      : packPallets(pallets, container.LENGTH)),
+    [layout, pallets, container.LENGTH, palletPositions],
   );
 
   const familyColors = useMemo(() => familyColorMap(pallets), [pallets]);
@@ -351,6 +361,12 @@ export default function Container3DView({ pallets, recommendation, placed: saved
           const placedBox = p.rotated
             ? { ...box, x: p.x + box.z, z: p.y + box.x, l: box.w, w: box.l }
             : { ...box, x: p.x + box.x, z: p.y + box.z };
+          // Outside the container: all of it see-through red, wood base included
+          if (p.overflow) {
+            extentH = Math.max(extentH, placedBox.y + placedBox.h);
+            addBox(placedBox, OVERFLOW_COLOR, pallet.palletId, OVERFLOW_OPACITY);
+            continue;
+          }
           const color = wood ? WOOD_COLOR : familyColor;
           const topMm = placedBox.y + placedBox.h;
           if (topMm <= H) {
@@ -512,8 +528,10 @@ export default function Container3DView({ pallets, recommendation, placed: saved
           <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">3D Container View</h2>
           <p className="text-xs text-gray-400 mt-0.5">
             {containerKey === 'FCL_20FT' ? '20ft' : '40ft'} · {container.LENGTH/1000}m × {container.WIDTH/1000}m × {container.HEIGHT/1000}m
-            {recommendation === 'MULTI_CONTAINER' && (
-              <span className="ml-2 text-amber-600 font-medium">· Showing container 1 of split shipment</span>
+            {split && (
+              <span className="ml-2 text-amber-600 font-medium">
+                · All pallets shown{overflowCount > 0 ? ` — ${overflowCount} outside the container` : ' — all fit 1 container'}
+              </span>
             )}
             {isLcl && (
               <span className="ml-2 text-amber-600 font-medium">· LCL recommended — preview if booked as FCL</span>
@@ -556,8 +574,8 @@ export default function Container3DView({ pallets, recommendation, placed: saved
         )}
         {overflowCount > 0 && (
           <span className="flex items-center gap-1.5 text-xs text-red-600">
-            <span className="w-3 h-3 rounded-sm inline-block" style={{ background: OVERFLOW_COLOR }} />
-            Overflow
+            <span className="w-3 h-3 rounded-sm inline-block" style={{ background: OVERFLOW_COLOR, opacity: OVERFLOW_OPACITY }} />
+            Outside the container
           </span>
         )}
       </div>

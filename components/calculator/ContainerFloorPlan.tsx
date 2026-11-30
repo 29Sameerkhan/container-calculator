@@ -114,7 +114,7 @@ export default function ContainerFloorPlan({
   );
   const issues = useMemo(
     () => (editable && layout && maxPalletGrossKg !== undefined
-      ? validateLayout(placed, containerLength, maxPalletGrossKg, positions)
+      ? validateLayout(placed, containerLength, maxPalletGrossKg, positions, layout.split)
       : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [editable, placed, containerLength, maxPalletGrossKg],
@@ -133,7 +133,7 @@ export default function ContainerFloorPlan({
     );
   }
 
-  const { containerKey } = layout;
+  const { containerKey, split } = layout;
   const container = CONTAINERS[containerKey];
   const isMoved = !!positions && Object.keys(positions).length > 0;
 
@@ -196,7 +196,7 @@ export default function ContainerFloorPlan({
       showToasts(stackWarnings(pair).map(w => w.message), 'warning');
       return;
     }
-    const errors = validateLayout(after, layout.containerLength, maxPalletGrossKg ?? Infinity, next)
+    const errors = validateLayout(after, layout.containerLength, maxPalletGrossKg ?? Infinity, next, layout.split)
       .filter(i => i.severity === 'error' && i.palletIds.includes(id));
     onPositionsChange(next);
     showToasts(errors.map(i => i.message));
@@ -315,11 +315,13 @@ export default function ContainerFloorPlan({
   }
 
   // ── Top view geometry (SVG units are mm) ─────────────────────────────────
-  // Footprints off the floor (older results) stay visible beyond the container outline
-  const minX = Math.min(0, ...shown.map(p => p.x));
-  const maxX = Math.max(containerLength, ...shown.map(p => p.x + footprintLength(p)));
-  const minY = Math.min(0, ...shown.map(p => p.y));
-  const maxY = Math.max(C_WIDTH_MM, ...shown.map(p => p.y + footprintWidth(p)));
+  // Footprints off the floor (a split shipment's other pallets, older results) stay
+  // visible beyond the container outline. Measured from where footprints rest, not
+  // the drag position (always inside the floor), so the drawing doesn't rescale mid-drag.
+  const minX = Math.min(0, ...placed.map(p => p.x));
+  const maxX = Math.max(containerLength, ...placed.map(p => p.x + footprintLength(p)));
+  const minY = Math.min(0, ...placed.map(p => p.y));
+  const maxY = Math.max(C_WIDTH_MM, ...placed.map(p => p.y + footprintWidth(p)));
   const topScale = TOP_VIEW_PX / (maxX - minX); // px per mm
   const topHeightPx = Math.round((maxY - minY) * topScale);
   const pxToMm = (n: number) => n / topScale;
@@ -327,6 +329,8 @@ export default function ContainerFloorPlan({
   // ── Side view ────────────────────────────────────────────────────────────
   const cL = px(container.LENGTH);
   const cH = px(container.HEIGHT);
+  // Overflow footprints are drawn past the container end, at their real position
+  const sideLengthPx = px(Math.max(container.LENGTH, ...shown.map(p => p.x + footprintLength(p))));
 
   // Footprints whose lengths overlap sit in lanes across the width. Lane 0 is
   // nearest the viewer (the left wall, y = 0); each lane further back is drawn
@@ -359,8 +363,8 @@ export default function ContainerFloorPlan({
         const alongMm = rotated ? p.widthMm : p.lengthMm;
         // A marketing box on top sits centred along its pallet
         const centreMm = isTop && p.kind === 'marketing' ? (footprintLength(placedPallet) - alongMm) / 2 : 0;
-        const floorX = px(Math.max(0, Math.min(x + centreMm, container.LENGTH - 10)));
-        const w = overflow ? Math.max(4, Math.min(px(alongMm), cL - floorX)) : px(alongMm);
+        const floorX = px(Math.max(0, x + centreMm));
+        const w = px(alongMm);
         const h = px(p.heightMm);
         return {
           id: p.palletId,
@@ -372,7 +376,7 @@ export default function ContainerFloorPlan({
           isTop,
           color: overflow ? '#ef4444' : (isTop && topColor) || (familyColors[p.family] ?? '#94a3b8'),
           isSel: selected === p.palletId,
-          showLabel: !overflow && w > 24 && h > 14,
+          showLabel: w > 24 && h > 14,
         };
       });
     });
@@ -391,8 +395,11 @@ export default function ContainerFloorPlan({
     ? selectedUnit.stackedPallet.palletId
     : null;
   const selectedStack = editable && selectedUnit?.stackedPallet ? selectedUnit : null;
-  // Only what this container holds: a split shipment draws its first container
-  const totalCBM = placed.reduce((s, p) => s + p.pallet.cbm + (p.stackedPallet?.cbm ?? 0), 0);
+  // Only what's inside the container: overflow footprints (a split shipment's
+  // other pallets) count once they're moved or stacked inside
+  const totalCBM = placed
+    .filter(p => !p.overflow)
+    .reduce((s, p) => s + p.pallet.cbm + (p.stackedPallet?.cbm ?? 0), 0);
   const maxCBM = container.LENGTH * C_WIDTH_MM * container.HEIGHT / 1e9;
   const utilPct = Math.min(100, (totalCBM / maxCBM) * 100);
   const errorCount = issues.filter(i => i.severity === 'error').length;
@@ -405,8 +412,10 @@ export default function ContainerFloorPlan({
           <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Container Floor Plan</h2>
           <p className="text-xs text-gray-400 mt-0.5">
             {containerKey === 'FCL_20FT' ? '20ft' : '40ft'} · {container.LENGTH/1000}m × {C_WIDTH_MM/1000}m × {container.HEIGHT/1000}m
-            {recommendation === 'MULTI_CONTAINER' && (
-              <span className="ml-2 text-amber-600 font-medium">· Showing container 1 of split shipment</span>
+            {split && (
+              <span className="ml-2 text-amber-600 font-medium">
+                · All pallets shown{overflowCount > 0 ? ` — ${overflowCount} outside the container` : ' — all fit 1 container'}
+              </span>
             )}
             {isMoved && <span className="ml-2 text-blue-700 font-medium">· Layout adjusted by hand</span>}
           </p>
@@ -451,6 +460,16 @@ export default function ContainerFloorPlan({
           </span>
         )}
       </div>
+
+      {/* Split shipment: the auto layout needed more than one container */}
+      {editable && split && (
+        <p data-pdf-hide className="text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2.5">
+          All pallets shown — drag to stack and fit into 1 container
+          <span className="block text-xs font-normal text-amber-800 mt-0.5">
+            The auto layout split this shipment. Red pallets past the blue outline are outside the 40ft container.
+          </span>
+        </p>
+      )}
 
       {/* Editor instructions and reset, above the drawing */}
       {editable && (
@@ -642,7 +661,7 @@ export default function ContainerFloorPlan({
           // SIDE VIEW — every pallet solid at its x position (along the length) and height.
           // A stacked pair is drawn as two rectangles: bottom from the floor, top on it.
           // Side-by-side pallets are offset by lane (slight 3-D shift) so none is hidden.
-          <svg width={cL + 2 + sidePadRight} height={cH + 2 + sidePadTop} style={{ display: 'block' }}>
+          <svg width={sideLengthPx + 2 + sidePadRight} height={cH + 2 + sidePadTop} style={{ display: 'block' }}>
             {/* Real container outline; lane offsets may overhang it slightly */}
             <rect
               x={1} y={sidePadTop + 1} width={cL} height={cH}

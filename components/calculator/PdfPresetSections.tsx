@@ -41,8 +41,9 @@ export default function PdfPresetSections({ results, links }: { results: PresetR
           );
         }
         const badge = BADGE[r.containerRecommendation];
+        // A split shipment fitted into one container by hand counts 1
         const label = r.containerRecommendation === 'MULTI_CONTAINER'
-          ? `~${r.containersNeeded ?? '?'} × 40ft Containers`
+          ? (r.containersNeeded === 1 ? '1 × 40ft Container' : `~${r.containersNeeded ?? '?'} × 40ft Containers`)
           : badge.label;
         const netKg = r.pallets.reduce((s, p) => s + p.netWeightKg, 0);
         const woodKg = r.pallets.reduce((s, p) => s + p.woodWeightKg, 0);

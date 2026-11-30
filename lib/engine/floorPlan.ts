@@ -221,18 +221,44 @@ export function packPalletsTurning(pallets: PalletPlan[], containerLength: numbe
   return placed;
 }
 
+// Gap between the container end and the pallets parked beyond it, so the
+// container boundary stays clear in the drawings
+export const OVERFLOW_GAP_MM = 400;
+
 // The container a result's floor plan is drawn in, and the footprints on it: the
 // engine's positions, or packed here for results saved before positions were
 // stored. Null for LCL, which has no container floor.
+// A split shipment (MULTI_CONTAINER) is drawn as ONE 40ft container holding every
+// pallet: the engine places only its first container's pallets, so the rest are
+// parked past the container end as overflow, where they can be dragged in and
+// stacked. The engine's split itself is unchanged.
 export function floorLayout(
   pallets: PalletPlan[],
   recommendation: string,
   savedPlaced: PlacedPallet[] | undefined,
-): { containerKey: 'FCL_20FT' | 'FCL_40FT'; containerLength: number; placed: PlacedPallet[] } | null {
+): { containerKey: 'FCL_20FT' | 'FCL_40FT'; containerLength: number; placed: PlacedPallet[]; split: boolean } | null {
   if (recommendation === 'LCL') return null;
   const containerKey = recommendation === 'FCL_20FT' ? 'FCL_20FT' : 'FCL_40FT';
   const containerLength = CONTAINERS[containerKey].LENGTH;
-  return { containerKey, containerLength, placed: savedPlaced ?? packPallets(pallets, containerLength) };
+  const placed = savedPlaced ?? packPallets(pallets, containerLength);
+  const split = recommendation === 'MULTI_CONTAINER';
+  if (!split) return { containerKey, containerLength, placed, split };
+  const onFloor = new Set(placed.flatMap(p => [p.pallet.palletId, ...(p.stackedPallet ? [p.stackedPallet.palletId] : [])]));
+  const rest = pallets.filter(p => !onFloor.has(p.palletId));
+  if (rest.length === 0) return { containerKey, containerLength, placed, split };
+  const start = Math.max(containerLength, ...placed.map(p => p.x + footprintLength(p))) + OVERFLOW_GAP_MM;
+  const parked = packPallets(rest, Infinity).map(p => ({ ...p, x: start + p.x, overflow: true }));
+  return { containerKey, containerLength, placed: [...placed, ...parked], split };
+}
+
+// Containers a split shipment needs as the floor stands now: 1 once every
+// footprint is inside the container and the load is within its payload,
+// otherwise the engine's count (at least 2)
+export function liveContainerCount(placed: PlacedPallet[], engineCount: number | undefined, maxPayloadKg: number): number {
+  const allInside = placed.every(p => !p.overflow);
+  const grossKg = placed.reduce((s, p) => s + p.pallet.totalGrossKg + (p.stackedPallet?.totalGrossKg ?? 0), 0);
+  if (allInside && grossKg <= maxPayloadKg) return 1;
+  return Math.max(2, engineCount ?? 2);
 }
 
 // Side-view lane of each footprint: 0 nearest the left wall (y = 0). A footprint
@@ -487,6 +513,9 @@ export function validateLayout(
   maxPalletGrossKg: number,
   // Hand-set positions: a pallet unstacked with no free space (unstacked) only warns
   positions?: PalletPositions,
+  // A split shipment: pallets outside the container go in another container, so
+  // they only warn
+  split = false,
 ): LayoutIssue[] {
   const issues: LayoutIssue[] = [];
   for (let i = 0; i < placed.length; i++) {
@@ -512,11 +541,17 @@ export function validateLayout(
       });
     }
   }
+  // Split shipment: everything outside the container is one warning
+  const outsideSplit: PlacedPallet[] = [];
   for (const p of placed) {
     const out = Math.round(outsideByMm(p, containerLength));
     if (out > 0) {
       // Taken off a stack with no free space: a warning to verify, not a block
       const unstacked = positions?.[p.pallet.palletId]?.unstacked === true;
+      if (split && !unstacked) {
+        outsideSplit.push(p);
+        continue;
+      }
       issues.push({
         kind: 'outside',
         severity: unstacked ? 'warning' : 'error',
@@ -527,6 +562,15 @@ export function validateLayout(
           : `[${footprintLabel(p)}] extends ${out.toLocaleString('en-US')}mm outside the container floor.`,
       });
     }
+  }
+  if (outsideSplit.length > 0) {
+    issues.push({
+      kind: 'outside',
+      severity: 'warning',
+      palletIds: outsideSplit.map(p => p.pallet.palletId),
+      message: `${outsideSplit.length} footprint${outsideSplit.length > 1 ? 's are' : ' is'} outside the container ` +
+        `(${outsideSplit.map(footprintLabel).join(', ')}) — they need another container unless moved or stacked inside.`,
+    });
   }
   for (const p of placed) {
     for (const w of stackWarnings(p)) {

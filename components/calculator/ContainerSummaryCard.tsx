@@ -21,15 +21,20 @@ const CONTAINER_LABELS: Record<ShipmentResult['containerRecommendation'], { labe
 export default function ContainerSummaryCard({ result, customerName, orderRef }: Props) {
   const rec = CONTAINER_LABELS[result.containerRecommendation];
   const isMulti = result.containerRecommendation === 'MULTI_CONTAINER';
-  const label = isMulti ? `~${result.containersNeeded ?? '?'} × 40ft Containers` : rec.label;
-  // Results saved before containerLoads existed have no split to show
-  const loads = isMulti ? result.containerLoads ?? [] : [];
+  // A split shipment whose pallets were all fitted into one container by hand
+  const fittedToOne = isMulti && result.containersNeeded === 1;
+  const label = fittedToOne
+    ? '1 × 40ft Container'
+    : isMulti ? `~${result.containersNeeded ?? '?'} × 40ft Containers` : rec.label;
+  // Results saved before containerLoads existed have no split to show; once
+  // fitted into one container the engine's split no longer applies
+  const loads = isMulti && !fittedToOne ? result.containerLoads ?? [] : [];
   const container = result.containerRecommendation === 'FCL_20FT'
     ? CONTAINERS.FCL_20FT
     : CONTAINERS.FCL_40FT;
 
   // Utilisation only makes sense against a single full container
-  const isFcl = result.containerRecommendation === 'FCL_20FT' || result.containerRecommendation === 'FCL_40FT';
+  const isFcl = result.containerRecommendation === 'FCL_20FT' || result.containerRecommendation === 'FCL_40FT' || fittedToOne;
   const cbmUtil = isFcl
     ? ((result.totalCBM / container.maxCBM) * 100).toFixed(1)
     : null;
@@ -40,11 +45,11 @@ export default function ContainerSummaryCard({ result, customerName, orderRef }:
   const suggestLcl = result.containerRecommendation !== 'LCL' && result.totalGrossKg < LCL_SUGGEST_BELOW_KG;
 
   return (
-    <div className={`rounded-xl border-2 p-6 ${rec.bg}`}>
+    <div className={`rounded-xl border-2 p-6 ${fittedToOne ? CONTAINER_LABELS.FCL_40FT.bg : rec.bg}`}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">Recommendation</p>
-          <p className={`text-3xl font-bold ${rec.color}`}>{label}</p>
+          <p className={`text-3xl font-bold ${fittedToOne ? CONTAINER_LABELS.FCL_40FT.color : rec.color}`}>{label}</p>
           {/* Results saved before presets existed were packed with the Standard rules */}
           <p className="mt-1 inline-block rounded-md border border-gray-300 bg-white/70 px-2 py-0.5 text-xs font-medium text-gray-600">
             Rules: {PRESET_LABELS[result.preset ?? 'standard']}

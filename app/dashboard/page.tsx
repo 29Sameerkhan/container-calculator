@@ -10,8 +10,10 @@ import ContainerSummaryCard from '@/components/calculator/ContainerSummaryCard';
 import ContainerViewTabs from '@/components/calculator/ContainerViewTabs';
 import { OrderItem, PalletPositions, RulePreset, ShipmentOrder, ShipmentResult } from '@/lib/types';
 import PresetSelector from '@/components/calculator/PresetSelector';
-import { DEFAULT_PRESET, isRulePreset, PRESET_CONFIGS } from '@/lib/constants';
-import { applyPositions, floorLayout, validateLayout, withStackFields, withStackWarnings } from '@/lib/engine/floorPlan';
+import { CONTAINERS, DEFAULT_PRESET, isRulePreset, PRESET_CONFIGS } from '@/lib/constants';
+import {
+  applyPositions, floorLayout, liveContainerCount, validateLayout, withStackFields, withStackWarnings,
+} from '@/lib/engine/floorPlan';
 import ShareLinkButton from '@/components/calculator/ShareLinkButton';
 import { exportPlanPdf, planPdfFilename, planShareUrlForPdf } from '@/lib/exportPlanPdf';
 import { PdfCompanyHeader, PdfCoverDetails, PdfOrderLines } from '@/components/calculator/PdfOrderSheet';
@@ -106,20 +108,36 @@ function withLayout(result: ShipmentResult, positions: PalletPositions): Shipmen
   if (!layout) return result;
   const placed = applyPositions(layout.placed, positions, layout.containerLength);
   return {
-    ...result,
+    ...liveResult(result, positions),
     pallets: withStackFields(result.pallets, placed),
     placed,
     manualLayout: true,
-    warnings: withStackWarnings(result.warnings, placed),
   };
 }
 
-// The result's warnings with the current floor's stack warnings, for the summary card
-function liveWarnings(result: ShipmentResult, positions: PalletPositions): string[] {
+// The result as the floor stands now, for the summary card: the current floor's
+// stack warnings and, for a split shipment, the container count (1 once every
+// pallet has been fitted inside the container by hand)
+function liveResult(result: ShipmentResult, positions: PalletPositions): ShipmentResult {
   const layout = floorLayout(result.pallets, result.containerRecommendation, result.placed);
-  if (!layout) return result.warnings;
-  return withStackWarnings(result.warnings, applyPositions(layout.placed, positions, layout.containerLength));
+  if (!layout) return result;
+  const placed = applyPositions(layout.placed, positions, layout.containerLength);
+  const warnings = withStackWarnings(result.warnings, placed);
+  if (!layout.split) return { ...result, warnings };
+  const containersNeeded = liveContainerCount(placed, result.containersNeeded, CONTAINERS.FCL_40FT.maxPayloadKg);
+  if (containersNeeded !== 1) return { ...result, warnings, containersNeeded };
+  return {
+    ...result,
+    containersNeeded,
+    warnings: [
+      ...warnings.filter(w => !SPLIT_WARNING_RE.test(w)),
+      'All pallets fitted into 1 × 40ft container by hand (the auto layout split them) — verify with Mahendra before loading.',
+    ],
+  };
 }
+
+// The engine's "Requires ~N × 40ft FCL" warning, stale once the load fits one container
+const SPLIT_WARNING_RE = /^Requires ~\d+ × 40ft FCL/;
 
 const INPUT_CLASS =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
@@ -417,7 +435,8 @@ function DashboardInner() {
     const layout = floorLayout(result.pallets, result.containerRecommendation, result.placed);
     if (!layout) return [];
     const placedNow = applyPositions(layout.placed, positions, layout.containerLength);
-    return validateLayout(placedNow, layout.containerLength, maxPalletGrossKg, positions).filter(i => i.severity === 'error');
+    return validateLayout(placedNow, layout.containerLength, maxPalletGrossKg, positions, layout.split)
+      .filter(i => i.severity === 'error');
   }, [result, positions, maxPalletGrossKg]);
   const saveBlockedReason = layoutErrors.length > 0
     ? `Fix ${layoutErrors.length} floor plan error${layoutErrors.length > 1 ? 's' : ''} before saving: ${layoutErrors[0].message}`
@@ -604,7 +623,7 @@ function DashboardInner() {
             {/* On screen: the selected preset. The PDF has its own section per preset. */}
             <div data-pdf-hide className="space-y-4">
               <ContainerSummaryCard
-                result={{ ...result, warnings: liveWarnings(result, positions) }}
+                result={liveResult(result, positions)}
                 customerName={displayName}
                 orderRef={displayRef}
               />
