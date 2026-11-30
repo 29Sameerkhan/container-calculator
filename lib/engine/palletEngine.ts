@@ -21,7 +21,7 @@ import {
   PRESET_CONFIGS,
   DEFAULT_PRESET,
 } from '@/lib/constants';
-import { packPallets, packPalletsTurning } from '@/lib/engine/floorPlan';
+import { packPallets, packPalletsFree, packPalletsTurning } from '@/lib/engine/floorPlan';
 import { stackingProblem } from '@/lib/engine/stacking';
 import { normaliseProductCode } from '@/lib/engine/utils';
 
@@ -774,6 +774,23 @@ export function stackPallets(pallets: PalletPlan[], maxPairs = Infinity): Pallet
 // Floor packing: rows in length order (packPallets), or with turning (Freepack)
 type FloorPacker = (pallets: PalletPlan[], containerLength: number) => PlacedPallet[];
 
+// The preset's row packer, falling back to free placement (packPalletsFree) when
+// the rows don't hold every footprint. Rows can't nest a 1,030mm pump lane beside
+// 750mm motor lanes, so a mixed pump + motor load the coordinator fits by hand
+// (Just Water Concept, SK/SO/2026-2027/00185) needed a second container on rows
+// alone. A load the rows already fit keeps its row layout. When neither fits, the
+// one holding more footprints on the floor is used (it fills a container of a
+// split shipment better).
+function withFreeFallback(rows: FloorPacker): FloorPacker {
+  return (pallets, containerLength) => {
+    const byRows = rows(pallets, containerLength);
+    const inside = (placed: PlacedPallet[]) => placed.filter(p => !p.overflow).length;
+    if (inside(byRows) === byRows.length) return byRows;
+    const free = packPalletsFree(pallets, containerLength);
+    return inside(free) > inside(byRows) ? free : byRows;
+  };
+}
+
 function fitsFloor(pallets: PalletPlan[], containerLength: number, pack: FloorPacker): boolean {
   return pack(pallets, containerLength).every(p => !p.overflow);
 }
@@ -845,7 +862,7 @@ export function computeShipment(
   preset: RulePreset = DEFAULT_PRESET,
 ): ShipmentResult {
   const cfg = presetConfig;
-  const pack: FloorPacker = cfg.rotatePalletsOnFloor ? packPalletsTurning : packPallets;
+  const pack: FloorPacker = withFreeFallback(cfg.rotatePalletsOnFloor ? packPalletsTurning : packPallets);
   // Pallets start unstacked; stacking is used only if the floor needs it
   const built = buildPalletPlans(items, cfg);
   let pallets = built;
