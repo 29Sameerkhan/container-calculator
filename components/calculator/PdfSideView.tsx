@@ -29,7 +29,11 @@ export default function PdfSideView({ pallets, recommendation, placed: savedPlac
 
   const containerKey = recommendation === 'FCL_20FT' ? 'FCL_20FT' : 'FCL_40FT';
   const container = CONTAINERS[containerKey];
-  const placed = savedPlaced ?? packPallets(pallets, container.LENGTH);
+  const split = recommendation === 'MULTI_CONTAINER';
+  const all = savedPlaced ?? packPallets(pallets, container.LENGTH);
+  // A split shipment's pallets outside the container are listed on the floor
+  // plan; this drawing shows what's inside it
+  const placed = split ? all.filter(p => !p.overflow) : all;
   if (placed.length === 0) return null;
 
   // Pallets whose lengths overlap sit in rows across the width (for the auto
@@ -51,8 +55,8 @@ export default function PdfSideView({ pallets, recommendation, placed: savedPlac
           <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Side View</h2>
           <p className="text-xs text-gray-400 mt-0.5">
             {containerKey === 'FCL_20FT' ? '20ft' : '40ft'} · {container.LENGTH / 1000}m long × {container.HEIGHT / 1000}m high · one drawing per row across the container width
-            {recommendation === 'MULTI_CONTAINER' && (
-              <span className="ml-2 text-amber-600 font-medium">· Showing container 1 of split shipment</span>
+            {split && (
+              <span className="ml-2 text-amber-600 font-medium">· Split shipment — pallets inside this container only</span>
             )}
           </p>
         </div>
