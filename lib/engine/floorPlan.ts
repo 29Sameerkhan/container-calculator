@@ -221,6 +221,78 @@ export function packPalletsTurning(pallets: PalletPlan[], containerLength: numbe
   return placed;
 }
 
+// ─── Free placement (MaxRects) ───────────────────────────────────────────────
+// Footprints anywhere on the floor, never turned: the free floor is kept as a set
+// of maximal empty rectangles, and each footprint goes where it ends nearest the
+// container front (then nearest the left wall). Unlike the row packers it can nest
+// a 1,030mm pump lane beside 750mm motor lanes, as a coordinator does by hand.
+// Several footprint orders are tried; the first that fits the floor wins (else
+// the one ending nearest the front). Footprints that don't fit go past the end.
+
+interface FreeRect { x: number; y: number; l: number; w: number }
+
+function maxRectsPlace(units: FloorUnit[], containerLength: number): PlacedPallet[] {
+  const containerWidth = CONTAINER_INNER_WIDTH_MM;
+  let free: FreeRect[] = [{ x: 0, y: 0, l: containerLength, w: containerWidth }];
+  const placed: PlacedPallet[] = [];
+  const overflowed: FloorUnit[] = [];
+  for (const u of units) {
+    let best: FreeRect | null = null;
+    for (const r of free) {
+      if (u.lengthMm > r.l || u.widthMm > r.w) continue;
+      if (!best || r.x + u.lengthMm < best.x + u.lengthMm || (r.x === best.x && r.y < best.y)) best = r;
+    }
+    if (!best) {
+      overflowed.push(u);
+      continue;
+    }
+    const spot = { x: best.x, y: best.y, l: u.lengthMm, w: u.widthMm };
+    placed.push({ pallet: u.pallet, stackedPallet: u.stackedPallet, x: spot.x, y: spot.y, rotated: false, overflow: false });
+    // Split every free rectangle the footprint cuts into the parts around it
+    const next: FreeRect[] = [];
+    for (const r of free) {
+      const cuts = spot.x < r.x + r.l && spot.x + spot.l > r.x && spot.y < r.y + r.w && spot.y + spot.w > r.y;
+      if (!cuts) {
+        next.push(r);
+        continue;
+      }
+      if (spot.x > r.x) next.push({ ...r, l: spot.x - r.x });
+      if (spot.x + spot.l < r.x + r.l) next.push({ ...r, x: spot.x + spot.l, l: r.x + r.l - spot.x - spot.l });
+      if (spot.y > r.y) next.push({ ...r, w: spot.y - r.y });
+      if (spot.y + spot.w < r.y + r.w) next.push({ ...r, y: spot.y + spot.w, w: r.y + r.w - spot.y - spot.w });
+    }
+    // Drop rectangles inside another
+    free = next.filter((a, i) => !next.some((b, j) => j !== i &&
+      b.x <= a.x && b.y <= a.y && b.x + b.l >= a.x + a.l && b.y + b.w >= a.y + a.w &&
+      (j < i || b.x !== a.x || b.y !== a.y || b.l !== a.l || b.w !== a.w)));
+  }
+  // Whatever didn't fit stands past the container end, in rows as packPallets does
+  const end = Math.max(containerLength, ...placed.map(p => p.x + footprintLength(p)));
+  const rest = packPallets(overflowed.flatMap(u => (u.stackedPallet ? [u.pallet, u.stackedPallet] : [u.pallet])), Infinity);
+  return [...placed, ...rest.map(p => ({ ...p, x: end + p.x, overflow: true }))];
+}
+
+export function packPalletsFree(pallets: PalletPlan[], containerLength: number): PlacedPallet[] {
+  const units = toFloorUnits(pallets);
+  const orders: Array<(a: FloorUnit, b: FloorUnit) => number> = [
+    (a, b) => b.lengthMm - a.lengthMm || b.widthMm - a.widthMm,
+    (a, b) => b.widthMm - a.widthMm || b.lengthMm - a.lengthMm,
+    (a, b) => b.lengthMm * b.widthMm - a.lengthMm * a.widthMm,
+  ];
+  let best: PlacedPallet[] | null = null;
+  let bestEnd = Infinity;
+  for (const order of orders) {
+    const placed = maxRectsPlace([...units].sort(order), containerLength);
+    if (placed.every(p => !p.overflow)) return placed;
+    const end = Math.max(...placed.map(p => p.x + footprintLength(p)));
+    if (end < bestEnd) {
+      best = placed;
+      bestEnd = end;
+    }
+  }
+  return best ?? [];
+}
+
 // Gap between the container end and the pallets parked beyond it, so the
 // container boundary stays clear in the drawings
 export const OVERFLOW_GAP_MM = 400;

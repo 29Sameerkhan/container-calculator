@@ -37,6 +37,10 @@ const GRID_MM = 10;
 const SNAP_MM = 60;
 // Arrow keys move the selected footprint this far (Shift: ×10)
 const KEY_STEP_MM = 10;
+// Staging area in front of the container: gap to the container front, and the
+// margin around the longest footprint it must hold
+const STAGING_GAP_MM = 400;
+const STAGING_PAD_MM = 150;
 // A press that moves less than this is a click (select), not a drag
 const CLICK_MAX_MOVE_PX = 4;
 const TOAST_MS = 5000;
@@ -113,9 +117,15 @@ export default function ContainerFloorPlan({
     [pallets, recommendation, savedPlaced, positions],
   );
   const issues = useMemo(
-    () => (editable && layout && maxPalletGrossKg !== undefined
-      ? validateLayout(placed, containerLength, maxPalletGrossKg, positions, layout.split)
-      : []),
+    () => {
+      if (!editable || !layout || maxPalletGrossKg === undefined) return [];
+      // A footprint wholly in front of the container is parked in the staging area
+      const staged = new Set(placed.filter(p => p.x + footprintLength(p) <= 0).map(p => p.pallet.palletId));
+      return validateLayout(placed, containerLength, maxPalletGrossKg, positions, layout.split).map(i =>
+        i.kind === 'outside' && i.severity === 'error' && i.palletIds.every(pid => staged.has(pid))
+          ? { ...i, message: `[${i.palletIds.join(', ')}] is parked in the staging area — drag it back into the container before saving.` }
+          : i);
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [editable, placed, containerLength, maxPalletGrossKg],
   );
@@ -137,11 +147,19 @@ export default function ContainerFloorPlan({
   const container = CONTAINERS[containerKey];
   const isMoved = !!positions && Object.keys(positions).length > 0;
 
+  // Staging area (editor only): a strip in front of the container, as long as the
+  // longest footprint, where pallets can be parked while others are rearranged.
+  // A footprint wholly in front of the container (x + length ≤ 0) is staged.
+  const stagingLengthMm = editable ? Math.max(0, ...placed.map(footprintLength)) + 2 * STAGING_PAD_MM : 0;
+  const stagingStartMm = editable ? -(STAGING_GAP_MM + stagingLengthMm) : 0;
+  const isStaged = (p: PlacedPallet) => editable && p.x + footprintLength(p) <= 0;
+
   // The footprint being dragged is drawn at the drag position until it's dropped
   const shown = drag?.moved
     ? placed.map(p => (p.pallet.palletId === drag.id ? { ...p, x: drag.x, y: drag.y } : p))
     : placed;
-  const overflowCount = shown.filter(p => p.overflow).length;
+  // Staged pallets are outside on purpose, so they don't count as overflow
+  const overflowCount = shown.filter(p => p.overflow && !isStaged(p)).length;
   // Weight / height warnings per stacked footprint, in every mode (the PDF too)
   const stackWarns = new Map<string, StackWarning[]>(
     shown.map(p => [p.pallet.palletId, stackWarnings(p)] as [string, StackWarning[]]).filter(([, w]) => w.length > 0),
@@ -199,7 +217,12 @@ export default function ContainerFloorPlan({
     const errors = validateLayout(after, layout.containerLength, maxPalletGrossKg ?? Infinity, next, layout.split)
       .filter(i => i.severity === 'error' && i.palletIds.includes(id));
     onPositionsChange(next);
-    showToasts(errors.map(i => i.message));
+    // Parked in the staging area on purpose: say so, not "outside the floor"
+    const staged = moved && isStaged(moved);
+    showToasts(errors.filter(i => !(staged && i.kind === 'outside')).map(i => i.message));
+    if (staged && !isStaged(placed.find(p => p.pallet.palletId === id) ?? moved)) {
+      showToasts([`${id} parked in the staging area — drag it back into the container before saving.`], 'info');
+    }
   }
 
   // ── Dragging (plain SVG pointer events) ──────────────────────────────────
@@ -214,15 +237,22 @@ export default function ContainerFloorPlan({
     return { x: mm.x, y: mm.y };
   }
 
-  // Inside the floor, on the grid, snapped flush to walls and other footprints
+  // Along the container: anywhere in the drawing, so a pallet can go out to the
+  // staging area (or past the end) and back in, not just within the floor
+  function xBounds(len: number): [number, number] {
+    return [stagingStartMm + STAGING_PAD_MM, Math.max(stagingStartMm, maxX - len)];
+  }
+
+  // On the grid, snapped flush to walls, the staging area's edge and other footprints
   function constrain(p: PlacedPallet, rawX: number, rawY: number): { x: number; y: number } {
     const len = footprintLength(p);
     const wid = footprintWidth(p);
     const others = placed.filter(o => o.pallet.palletId !== p.pallet.palletId);
-    const xs = [0, containerLength - len, ...others.flatMap(o => [o.x + footprintLength(o), o.x - len, o.x])];
+    const [minXmm, maxXmm] = xBounds(len);
+    const xs = [0, containerLength - len, minXmm, ...others.flatMap(o => [o.x + footprintLength(o), o.x - len, o.x])];
     const ys = [0, C_WIDTH_MM - wid, ...others.flatMap(o => [o.y + footprintWidth(o), o.y - wid, o.y])];
     return {
-      x: clamp(snap(rawX, xs), 0, Math.max(0, containerLength - len)),
+      x: clamp(snap(rawX, xs), minXmm, maxXmm),
       y: clamp(snap(rawY, ys), 0, Math.max(0, C_WIDTH_MM - wid)),
     };
   }
@@ -308,8 +338,8 @@ export default function ContainerFloorPlan({
     const d = delta[e.key];
     if (!editable || !d) return;
     e.preventDefault();
-    const len = footprintLength(p);
-    const x = clamp(p.x + d[0], 0, Math.max(0, containerLength - len));
+    const [minXmm, maxXmm] = xBounds(footprintLength(p));
+    const x = clamp(p.x + d[0], minXmm, maxXmm);
     const y = clamp(p.y + d[1], 0, Math.max(0, C_WIDTH_MM - footprintWidth(p)));
     if (x !== p.x || y !== p.y) commitMove(p.pallet.palletId, x, y);
   }
@@ -318,7 +348,7 @@ export default function ContainerFloorPlan({
   // Footprints off the floor (a split shipment's other pallets, older results) stay
   // visible beyond the container outline. Measured from where footprints rest, not
   // the drag position (always inside the floor), so the drawing doesn't rescale mid-drag.
-  const minX = Math.min(0, ...placed.map(p => p.x));
+  const minX = Math.min(stagingStartMm, ...placed.map(p => p.x));
   const maxX = Math.max(containerLength, ...placed.map(p => p.x + footprintLength(p)));
   const minY = Math.min(0, ...placed.map(p => p.y));
   const maxY = Math.max(C_WIDTH_MM, ...placed.map(p => p.y + footprintWidth(p)));
@@ -335,7 +365,7 @@ export default function ContainerFloorPlan({
   // Footprints whose lengths overlap sit in lanes across the width. Lane 0 is
   // nearest the viewer (the left wall, y = 0); each lane further back is drawn
   // shifted up and right so its top and right edges stay visible.
-  const laneOf = sideLanes(shown);
+  const laneOf = sideLanes(shown.filter(p => !isStaged(p)));
   const maxLane = Math.max(0, ...Array.from(laneOf.values()));
   // Headroom above the outline for a stack taller than the container
   const sideOverflowPx = px(Math.max(0, ...shown.map(stackHeight)) - container.HEIGHT);
@@ -347,7 +377,8 @@ export default function ContainerFloorPlan({
   // Every rectangle in the side view, in paint order: far lanes first, then
   // tallest first within a lane. A stack gives two rectangles (bottom on the
   // floor, top on the bottom one).
-  const sideShapes = [...shown]
+  // The side view shows the container only, so staged pallets are left out
+  const sideShapes = shown.filter(p => !isStaged(p))
     .sort((a, b) => (laneOf.get(b) ?? 0) - (laneOf.get(a) ?? 0) || stackHeight(b) - stackHeight(a))
     .flatMap(placedPallet => {
       const { pallet, stackedPallet, x, overflow, rotated } = placedPallet;
@@ -478,7 +509,7 @@ export default function ContainerFloorPlan({
             <p className="text-sm font-semibold text-blue-900">Drag pallets to reposition · Errors shown below</p>
             <p className="text-xs text-blue-700 mt-0.5">
               {view === 'top'
-                ? 'Drop a pallet onto another to stack it (if the stacking limits allow); click a stack to unstack it. Click to select; arrow keys nudge 10 mm (Shift: 100 mm).'
+                ? 'Drop a pallet onto another to stack it (if the stacking limits allow); click a stack to unstack it. Park pallets in the staging area on the left while you rearrange, then drag them back in. Click to select; arrow keys nudge 10 mm (Shift: 100 mm).'
                 : 'Switch to the Top view to move pallets.'}
             </p>
           </div>
@@ -518,6 +549,25 @@ export default function ContainerFloorPlan({
             // Shrinks to fit a half-width panel; drags map through getScreenCTM so scaling is safe
             style={{ display: 'block', userSelect: 'none', maxWidth: '100%', height: 'auto' }}
           >
+            {/* Staging area in front of the container: pallets parked here are
+                outside on purpose while the rest are rearranged */}
+            {editable && (
+              <g data-pdf-hide style={{ pointerEvents: 'none' }}>
+                <rect
+                  x={stagingStartMm} y={0} width={stagingLengthMm} height={C_WIDTH_MM}
+                  fill="#f9fafb" stroke="#9ca3af" strokeWidth={1.5} strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke" rx={pxToMm(4)}
+                />
+                <text
+                  x={stagingStartMm + stagingLengthMm / 2} y={C_WIDTH_MM / 2}
+                  textAnchor="middle" dominantBaseline="middle"
+                  fontSize={pxToMm(9)} fill="#6b7280"
+                >
+                  <tspan x={stagingStartMm + stagingLengthMm / 2} dy={-pxToMm(6)}>Staging area —</tspan>
+                  <tspan x={stagingStartMm + stagingLengthMm / 2} dy={pxToMm(12)}>drag pallets here temporarily</tspan>
+                </text>
+              </g>
+            )}
             {/* Container floor */}
             <rect
               x={0} y={0} width={containerLength} height={C_WIDTH_MM}
@@ -530,7 +580,8 @@ export default function ContainerFloorPlan({
               const wid = footprintWidth(p);
               const wPx = len * topScale;
               const hPx = wid * topScale;
-              const color = overflow ? '#ef4444' : (familyColors[pallet.family] ?? '#94a3b8');
+              // Red only past the container; a staged pallet keeps its family colour
+              const color = overflow && !isStaged(p) ? '#ef4444' : (familyColors[pallet.family] ?? '#94a3b8');
               const isSel = selected === id || (!!stackedPallet && selected === stackedPallet.palletId);
               const isDragging = drag?.moved && drag.id === id;
               const hasError = flagged.has(id);

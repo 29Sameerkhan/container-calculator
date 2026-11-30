@@ -139,6 +139,14 @@ function liveResult(result: ShipmentResult, positions: PalletPositions): Shipmen
 // The engine's "Requires ~N × 40ft FCL" warning, stale once the load fits one container
 const SPLIT_WARNING_RE = /^Requires ~\d+ × 40ft FCL/;
 
+// The pallets a result was built with (id, size, weight, stacking): a kept hand
+// layout is restored only onto exactly the same pallets
+function palletSignature(result: ShipmentResult): string {
+  return result.pallets
+    .map(p => `${p.palletId}:${p.lengthMm}x${p.widthMm}x${p.heightMm}:${p.totalGrossKg}:${p.stackedWith ?? ''}${p.stackPosition ?? ''}`)
+    .join('|');
+}
+
 const INPUT_CLASS =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
 
@@ -181,6 +189,9 @@ function DashboardInner() {
   const [presetBusy, setPresetBusy] = useState(false);
   // Floor positions moved by hand in the floor plan editor, keyed by floor pallet
   const [positions, setPositions] = useState<PalletPositions>({});
+  // Each preset's hand layout for the orders calculated, restored on switching
+  // back to that preset (see handlePresetChange); cleared by a new calculation
+  const layoutsByPreset = useRef(new Map<RulePreset, { signature: string; positions: PalletPositions }>());
   // Moves made since the result was last saved
   const [layoutDirty, setLayoutDirty] = useState(false);
   // Only the latest engine run may set the result (presets can be switched quickly)
@@ -223,6 +234,7 @@ function DashboardInner() {
         setOrders(loaded);
         setPreset(isRulePreset(calc.result?.preset) ? calc.result.preset : DEFAULT_PRESET);
         setPositions({});
+        layoutsByPreset.current.clear();
         setLayoutDirty(false);
         setResult(null);
         setCalculatedOrders([]);
@@ -298,19 +310,26 @@ function DashboardInner() {
   }
 
   // A new preset re-runs the engine on the orders already calculated and updates
-  // the saved record. Hand-moved positions belong to the old pallets, so they go.
+  // the saved record. Pallet IDs are build order, so each preset's SK-05 is a
+  // different pallet: hand-moved positions can't carry across presets. Instead
+  // each preset's hand layout is kept, and restored on switching back to that
+  // preset when the engine gives the very same pallets (it is deterministic).
   async function handlePresetChange(next: RulePreset) {
     setPreset(next);
     if (!result || calculatedOrders.length === 0) return;
+    layoutsByPreset.current.set(result.preset ?? preset, { signature: palletSignature(result), positions });
     const seq = ++runSeq.current;
     setPresetBusy(true);
     setError(null);
     try {
       const calculated = await runEngine(calculatedOrders, next);
       if (seq !== runSeq.current) return;
+      const kept = layoutsByPreset.current.get(next);
+      const restored = kept && kept.signature === palletSignature(calculated) ? kept.positions : {};
       setResult(calculated);
-      setPositions({});
-      setLayoutDirty(false);
+      setPositions(restored);
+      // The record is saved without the restored moves; Save stores them again
+      setLayoutDirty(Object.keys(restored).length > 0);
       setPdfStatus('idle');
       void autoSave(calculatedOrders, calculated);
     } catch (e) {
@@ -362,6 +381,7 @@ function DashboardInner() {
       setResult(calculated);
       setCalculatedOrders(submitOrders);
       setPositions({});
+      layoutsByPreset.current.clear();
       setLayoutDirty(false);
       void autoSave(submitOrders, calculated);
     } catch (e) {
@@ -389,6 +409,7 @@ function DashboardInner() {
     setPreset(DEFAULT_PRESET);
     setPresetBusy(false);
     setPositions({});
+    layoutsByPreset.current.clear();
     setLayoutDirty(false);
     setEditBanner(null);
     setBannerMode(null);
