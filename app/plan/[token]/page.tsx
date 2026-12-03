@@ -5,9 +5,11 @@ import { eq } from 'drizzle-orm';
 import ContainerSummaryCard from '@/components/calculator/ContainerSummaryCard';
 import ContainerViewTabs from '@/components/calculator/ContainerViewTabs';
 import PalletPlanTable from '@/components/calculator/PalletPlanTable';
+import SharedPlanEditor from '@/components/calculator/SharedPlanEditor';
 import { db } from '@/lib/db';
 import { calculations } from '@/lib/db/schema';
 import { isShareToken } from '@/lib/db/shareToken';
+import { planVersion } from '@/lib/db/planVersion';
 import { formatSavedAt } from '@/lib/format';
 import { RulePreset, ShipmentResult } from '@/lib/types';
 import { DEFAULT_PRESET, isRulePreset, PRESET_CONFIGS, PRESET_LABELS, PRESET_SUMMARIES, RULE_PRESETS } from '@/lib/constants';
@@ -22,10 +24,12 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-// Public read-only view of a saved plan: no edit controls, and only the fields
-// shown here are sent to the browser. ?preset=standard|relaxed|freepack (the PDF's
-// per-preset links) shows the plan under those rules: the saved result for the
-// preset it was saved with, otherwise recalculated here from the saved order lines.
+// Public view of a saved plan; only the fields shown here are sent to the browser.
+// Under the preset it was saved with, the floor plan is editable: whoever has the
+// link (the packing team) can move and stack pallets and save the layout back to
+// this plan. ?preset=standard|relaxed|freepack (the PDF's per-preset links) shows
+// the plan under other rules, recalculated here from the saved order lines and
+// read-only, since only the saved preset's plan is stored.
 export default async function PublicPlanPage({
   params,
   searchParams,
@@ -70,6 +74,9 @@ export default async function PublicPlanPage({
   // The preset whose plan is on show (the saved one if the asked-for one failed)
   const shown: RulePreset = presetError ? savedPreset : preset;
   const isConsolidated = (saved.perCustomer?.length ?? 0) > 1;
+  const editable = shown === savedPreset;
+  const summaryName = isConsolidated ? '' : row.customerName;
+  const summaryRef = isConsolidated ? '' : row.orderRef;
 
   return (
     <main
@@ -129,7 +136,8 @@ export default async function PublicPlanPage({
           </div>
           <p className="mt-2 text-xs text-gray-500">
             {PRESET_SUMMARIES[shown]}
-            {shown !== savedPreset && ` · Saved with ${PRESET_LABELS[savedPreset]}; recalculated with these rules`}
+            {shown !== savedPreset &&
+              ` · Saved with ${PRESET_LABELS[savedPreset]}; recalculated with these rules (view only — switch to ${PRESET_LABELS[savedPreset]} to edit the layout)`}
           </p>
           {presetError && (
             <p className="mt-2 text-sm text-red-600">
@@ -138,19 +146,27 @@ export default async function PublicPlanPage({
           )}
         </nav>
 
-        <ContainerSummaryCard
-          result={result}
-          customerName={isConsolidated ? '' : row.customerName}
-          orderRef={isConsolidated ? '' : row.orderRef}
-        />
-        {/* The 3D view sits beside the floor plan: that's what the PDF's QR code promises */}
-        <ContainerViewTabs
-          key={shown}
-          pallets={result.pallets}
-          recommendation={result.containerRecommendation}
-          placed={result.placed}
-        />
-        <PalletPlanTable pallets={result.pallets} />
+        {editable ? (
+          <SharedPlanEditor
+            token={token}
+            version={planVersion(row.resultJson)}
+            result={saved}
+            customerName={summaryName}
+            orderRef={summaryRef}
+          />
+        ) : (
+          <>
+            <ContainerSummaryCard result={result} customerName={summaryName} orderRef={summaryRef} />
+            {/* The 3D view sits beside the floor plan: that's what the PDF's QR code promises */}
+            <ContainerViewTabs
+              key={shown}
+              pallets={result.pallets}
+              recommendation={result.containerRecommendation}
+              placed={result.placed}
+            />
+            <PalletPlanTable pallets={result.pallets} />
+          </>
+        )}
       </div>
 
       <footer className="py-6 text-center text-xs text-gray-400">
