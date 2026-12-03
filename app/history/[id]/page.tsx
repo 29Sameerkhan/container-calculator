@@ -4,9 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
-import ContainerSummaryCard from '@/components/calculator/ContainerSummaryCard';
-import ContainerViewTabs from '@/components/calculator/ContainerViewTabs';
-import PalletPlanTable from '@/components/calculator/PalletPlanTable';
+import PlanLayoutEditor from '@/components/calculator/PlanLayoutEditor';
 import { formatSavedAt } from '@/lib/format';
 import ShareLinkButton from '@/components/calculator/ShareLinkButton';
 import { exportPlanPdf, planPdfFilename, planShareUrlForPdf } from '@/lib/exportPlanPdf';
@@ -23,6 +21,7 @@ interface SavedCalculation {
   items: OrderItem[] | ShipmentOrder[];
   result: ShipmentResult;
   createdAt: string;
+  version: string; // fingerprint of the saved result, sent back with a layout save
 }
 
 function savedOrders(calc: SavedCalculation): ShipmentOrder[] {
@@ -198,24 +197,18 @@ function CalculationDetail() {
               </div>
             </div>
 
-            {/* On screen: the saved plan. The PDF has its own section per preset. */}
-            <div data-pdf-hide>
-              <ContainerSummaryCard
+            <PdfOrderLines orders={savedOrders(calc)} />
+            {/* On screen: the saved plan, its floor plan editable (Save layout
+                writes it back to this plan). The PDF has its own section per preset. */}
+            <div data-pdf-hide className="space-y-6">
+              <PlanLayoutEditor
+                saveUrl={`/api/calculations/${calc.id}/layout`}
+                version={calc.version}
                 result={calc.result}
                 customerName={isConsolidated ? '' : calc.customerName}
                 orderRef={isConsolidated ? '' : calc.orderRef}
+                onSaved={saved => setCalc(c => (c ? { ...c, ...saved } : c))}
               />
-            </div>
-            <PdfOrderLines orders={savedOrders(calc)} />
-            {/* Drawn from the positions saved with the result (hand-moved ones
-                included), read-only, so it matches what was saved */}
-            <div data-pdf-hide className="space-y-6">
-              <ContainerViewTabs
-                pallets={calc.result.pallets}
-                recommendation={calc.result.containerRecommendation}
-                placed={calc.result.placed}
-              />
-              <PalletPlanTable pallets={calc.result.pallets} />
             </div>
             <PdfPresetSections results={pdfData?.results ?? null} links={pdfData?.links} />
           </div>
