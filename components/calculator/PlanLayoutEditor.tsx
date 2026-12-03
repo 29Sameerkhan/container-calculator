@@ -9,17 +9,19 @@ import { layoutErrors, liveResult } from '@/lib/layout';
 import { PalletPositions, ShipmentResult } from '@/lib/types';
 
 interface Props {
-  token: string;
+  saveUrl: string; // PUT endpoint for the layout
   version: string; // fingerprint of the saved result this page was opened with
   result: ShipmentResult;
   customerName: string;
   orderRef: string;
+  // Called with the saved plan; without it the page reloads from the server
+  onSaved?: (saved: { version: string; result: ShipmentResult }) => void;
 }
 
-// The share link's floor plan, editable: whoever has the link (e.g. the packing
-// team) can drag and stack pallets and save the layout back to the same plan,
-// so the office, history and a fresh PDF all see the change.
-export default function SharedPlanEditor({ token, version, result, customerName, orderRef }: Props) {
+// A saved plan's floor plan, editable (the history page and the share link):
+// pallets can be dragged and stacked and the layout saved back to the same plan,
+// so history, the share link and a fresh PDF all see the change.
+export default function PlanLayoutEditor({ saveUrl, version, result, customerName, orderRef, onSaved }: Props) {
   const router = useRouter();
   const [positions, setPositions] = useState<PalletPositions>({});
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -51,7 +53,7 @@ export default function SharedPlanEditor({ token, version, result, customerName,
     setStatus('saving');
     setMessage(null);
     try {
-      const res = await fetch(`/api/plan/${token}/layout`, {
+      const res = await fetch(saveUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ version, positions }),
@@ -60,7 +62,8 @@ export default function SharedPlanEditor({ token, version, result, customerName,
       if (!res.ok) throw new Error(data.error || 'Save failed');
       // The page reloads with the saved layout; this editor starts again from it
       setStatus('saved');
-      router.refresh();
+      if (onSaved) onSaved({ version: data.version, result: data.result });
+      else router.refresh();
     } catch (e) {
       setStatus('error');
       setMessage(e instanceof Error ? e.message : 'Save failed');
@@ -80,7 +83,7 @@ export default function SharedPlanEditor({ token, version, result, customerName,
       <div className="bg-white rounded-2xl shadow-sm border border-blue-100 px-6 py-4 flex items-center gap-3 flex-wrap">
         <p className="text-sm text-gray-600 flex-1 min-w-[16rem]">
           {dirty
-            ? 'Layout changed — Save so everyone with this link sees it.'
+            ? 'Layout changed — Save so history and the share link show it.'
             : 'Drag pallets on the floor plan to change the layout, or drop one on another to stack them.'}
         </p>
         {dirty && (

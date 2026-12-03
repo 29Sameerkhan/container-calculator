@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import ContainerSummaryCard from '@/components/calculator/ContainerSummaryCard';
 import ContainerViewTabs from '@/components/calculator/ContainerViewTabs';
 import PalletPlanTable from '@/components/calculator/PalletPlanTable';
-import SharedPlanEditor from '@/components/calculator/SharedPlanEditor';
+import PlanLayoutEditor from '@/components/calculator/PlanLayoutEditor';
 import { db } from '@/lib/db';
 import { calculations } from '@/lib/db/schema';
 import { isShareToken } from '@/lib/db/shareToken';
@@ -147,8 +147,8 @@ export default async function PublicPlanPage({
         </nav>
 
         {editable ? (
-          <SharedPlanEditor
-            token={token}
+          <PlanLayoutEditor
+            saveUrl={`/api/plan/${token}/layout`}
             version={planVersion(row.resultJson)}
             result={saved}
             customerName={summaryName}

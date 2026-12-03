@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { calculations } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
+import { planVersion } from '@/lib/db/planVersion';
 
 export async function GET(
   _req: NextRequest,
@@ -27,6 +28,7 @@ export async function GET(
         items: JSON.parse(row.itemsJson),
         result: JSON.parse(row.resultJson),
         createdAt: row.createdAt,
+        version: planVersion(row.resultJson), // sent back with a layout save
       },
     });
   } catch (err) {
