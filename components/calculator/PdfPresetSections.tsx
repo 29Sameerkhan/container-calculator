@@ -1,7 +1,7 @@
 'use client';
 
 import { PresetLinks, PresetResults } from '@/lib/presetResults';
-import { PRESET_LABELS, PRESET_SUMMARIES, RULE_PRESETS } from '@/lib/constants';
+import { CONTAINERS, PRESET_LABELS, PRESET_SUMMARIES, RULE_PRESETS } from '@/lib/constants';
 import { ShipmentResult } from '@/lib/types';
 import ContainerFloorPlan from '@/components/calculator/ContainerFloorPlan';
 import { palletCountLabel } from '@/lib/format';
@@ -47,6 +47,11 @@ export default function PdfPresetSections({ results, links }: { results: PresetR
           : badge.label;
         const netKg = r.pallets.reduce((s, p) => s + p.netWeightKg, 0);
         const woodKg = r.pallets.reduce((s, p) => s + p.woodWeightKg, 0);
+        // Utilisation only against a single full container, as on the summary card
+        const fittedToOne = r.containerRecommendation === 'MULTI_CONTAINER' && r.containersNeeded === 1;
+        const maxCbm = r.containerRecommendation === 'FCL_20FT' ? CONTAINERS.FCL_20FT.maxCBM
+          : r.containerRecommendation === 'FCL_40FT' || fittedToOne ? CONTAINERS.FCL_40FT.maxCBM
+          : null;
         return (
           <section key={preset} data-pdf-page-break className="space-y-4 pt-2">
             <div data-pdf-keep className="rounded-xl border-2 border-gray-200 bg-white p-6 space-y-4">
@@ -59,10 +64,15 @@ export default function PdfPresetSections({ results, links }: { results: PresetR
                 <span className={`rounded-lg border-2 px-4 py-2 text-lg font-bold ${badge.className}`}>{label}</span>
               </div>
               {links && <ViewIn3d preset={preset} link={links[preset]} />}
-              <div className="grid grid-cols-4 gap-4 pt-4 border-t border-gray-100">
+              <div className="grid grid-cols-5 gap-4 pt-4 border-t border-gray-100">
                 <Stat
                   label={r.pallets.some(p => p.kind === 'marketing') ? 'Floor Units' : r.pallets.some(p => p.kind === 'crate') ? 'Pallets + Crates' : 'Total Pallets'}
                   value={r.pallets.some(p => p.kind) ? palletCountLabel(r.pallets) : String(r.pallets.length)}
+                />
+                <Stat
+                  label="Total CBM"
+                  value={`${r.totalCBM.toFixed(2)} m³`}
+                  sub={maxCbm ? `${((r.totalCBM / maxCbm) * 100).toFixed(1)}% utilised` : undefined}
                 />
                 <Stat label="Net Weight" value={kg(netKg)} />
                 <Stat label="Gross Weight" value={kg(r.totalGrossKg)} />
@@ -94,11 +104,12 @@ function ViewIn3d({ preset, link }: { preset: keyof PresetLinks; link: PresetLin
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div>
       <p className="text-xs text-gray-500">{label}</p>
       <p className="text-lg font-semibold text-gray-800">{value}</p>
+      {sub && <p className="text-xs text-gray-500">{sub}</p>}
     </div>
   );
 }
