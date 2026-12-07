@@ -23,13 +23,48 @@ interface WeightData {
   packingKg: number;      // box packing added to net for gross weight
 }
 
+// Per-stage weights for series whose weight doesn't follow a straight line
+// (SK02's pump weight jumps at 20 stages, then alternates), so they are listed
+// row by row instead of as a formula
+interface StageWeightTable {
+  column: string;         // pump column the Excel's weights are for
+  totalKg: Readonly<Record<number, number>>; // stages → pump + tube weight per unit
+  packingKg: number;      // box packing added to net for gross weight
+}
+
 interface SeriesData {
   // The first table for the stage count is used when the code names no column
   // (or one this series doesn't have)
   lengths: LengthTable[];
   tubeMm: number;         // square tube cross-section (box W = H)
-  weight: WeightData | null; // null: no weight data yet, gross weight is entered by hand
+  weight: WeightData | null; // null: no weight formula, see weightTable
+  weightTable?: StageWeightTable; // stages outside it have no weight: entered by hand
 }
+
+// TOTAL WEIGHT (pump + tube, kg per unit) by stage count, from Yagnik's
+// SLEKA PUMP LENGTH & TUBE LENGTH_REV01.2026.11.13 Excel, 4X4 column only:
+// tab SK02-03 has weights for 3 C.S. (3–33 stages); its 4 C.S. and 6X4 tables
+// have none. Tab SK05 has 3 C.S. and 4 C.S. (3–60); its 6X4 table has none.
+// SK05 34 stages weighs less than 33 in the Excel (the 4 C.S. pump weight
+// restarts lower); kept as given (to confirm with Yagnik)
+export const PUMP_TOTAL_WEIGHT_KG: Record<'SK02' | 'SK05', Readonly<Record<number, number>>> = {
+  SK02: {
+    3: 3.419, 4: 3.686, 5: 3.953, 6: 4.22, 7: 4.487, 8: 4.754, 9: 5.021, 10: 5.288,
+    11: 5.555, 12: 5.822, 13: 6.089, 14: 6.356, 15: 6.623, 16: 6.89, 17: 7.157, 18: 7.424,
+    19: 7.691, 20: 8.508, 21: 8.775, 22: 9.592, 23: 9.859, 24: 10.676, 25: 10.943, 26: 11.76,
+    27: 12.027, 28: 12.844, 29: 13.111, 30: 13.928, 31: 14.195, 32: 15.012, 33: 15.279,
+  },
+  SK05: {
+    3: 2.914, 4: 3.262, 5: 3.61, 6: 3.958, 7: 4.306, 8: 4.654, 9: 5.002, 10: 5.35,
+    11: 5.698, 12: 6.046, 13: 6.394, 14: 6.742, 15: 7.09, 16: 7.438, 17: 7.786, 18: 8.134,
+    19: 8.482, 20: 8.83, 21: 9.178, 22: 9.526, 23: 9.874, 24: 10.222, 25: 10.57, 26: 10.918,
+    27: 11.266, 28: 11.614, 29: 11.962, 30: 12.31, 31: 12.658, 32: 13.006, 33: 13.354, 34: 12.516,
+    35: 12.864, 36: 13.212, 37: 13.56, 38: 13.908, 39: 14.256, 40: 14.604, 41: 14.952, 42: 15.3,
+    43: 15.648, 44: 15.996, 45: 16.344, 46: 16.692, 47: 17.04, 48: 17.388, 49: 17.736, 50: 18.084,
+    51: 18.432, 52: 18.78, 53: 19.128, 54: 19.476, 55: 19.824, 56: 20.172, 57: 20.52, 58: 20.868,
+    59: 21.216, 60: 21.564,
+  },
+};
 
 const PUMP_STAGE_DATA: Record<string, SeriesData> = {
   // Tab SK02-03. 3 C.S. up to 33 stages, 4 C.S. from 34; SK03 also comes in a 6X4 column from 60.
@@ -41,7 +76,9 @@ const PUMP_STAGE_DATA: Record<string, SeriesData> = {
     ],
     tubeMm: 100,
     weight: null,
+    weightTable: { column: '4X4', totalKg: PUMP_TOTAL_WEIGHT_KG.SK02, packingKg: 1.0 },
   },
+  // Same tab as SK02, so the same weights
   SK03: {
     lengths: [
       { column: '4X4', fromStage: 1,  toStage: 33, base: 159, perStage: 21, tubeOffset: 100 },
@@ -50,6 +87,7 @@ const PUMP_STAGE_DATA: Record<string, SeriesData> = {
     ],
     tubeMm: 100,
     weight: null,
+    weightTable: { column: '4X4', totalKg: PUMP_TOTAL_WEIGHT_KG.SK02, packingKg: 1.0 },
   },
   // Tab SK05. Same layout as SK02-03. The 6X4 table's tube is pump + 90 in the Excel, and its
   // 60-stage row uses base 211 while 65–85 use 242; 242 is used here (to confirm with Yagnik)
@@ -61,6 +99,7 @@ const PUMP_STAGE_DATA: Record<string, SeriesData> = {
     ],
     tubeMm: 100,
     weight: null,
+    weightTable: { column: '4X4', totalKg: PUMP_TOTAL_WEIGHT_KG.SK05, packingKg: 1.0 },
   },
   SK09: {
     lengths: [
@@ -151,9 +190,31 @@ export function stageSeriesFor(family: string): string | null {
   return null;
 }
 
-// True when the series has weight data, so gross weight is filled from the formula
-export function hasStageWeight(series: string): boolean {
-  return PUMP_STAGE_DATA[series]?.weight != null;
+// True when the series has weight data, so gross weight is filled from the
+// formula. A series with a stage table (SK02, SK03, SK05) only has it for some
+// stage counts and columns: pass them to check those; without them it's true
+// if any are covered.
+export function hasStageWeight(series: string, stages?: number, column: string | null = null): boolean {
+  const s = PUMP_STAGE_DATA[series];
+  if (!s) return false;
+  if (s.weight) return true;
+  if (!s.weightTable) return false;
+  return stages === undefined || stageWeight(s, stages, column) !== null;
+}
+
+// Net and gross kg per unit for a stage count, or null when there is no data for it
+function stageWeight(s: SeriesData, stages: number, column: string | null): { netKg: number; grossKg: number } | null {
+  const round = (n: number) => Math.round(n * 1000) / 1000;
+  const w = s.weight;
+  if (w) {
+    const netKg = round(w.basePumpWt + (stages - 1) * w.wtPerStage + w.baseTubeWt + (stages - 1) * w.tubeWtPerStage);
+    return { netKg, grossKg: round(netKg + w.packingKg) };
+  }
+  const table = s.weightTable;
+  // The table's weights are for one column's pump: none for the box from another table
+  if (!table || lengthTableFor(s, stages, column).column !== table.column) return null;
+  const netKg = table.totalKg[stages];
+  return netKg === undefined ? null : { netKg, grossKg: round(netKg + table.packingKg) };
 }
 
 export function isValidStages(stages: number | undefined): stages is number {
@@ -186,21 +247,18 @@ export function pumpLength(series: string, stages: number, column: string | null
   return t.base + t.perStage * stages;
 }
 
-// Box for a stage count. netKg/grossKg are null when the series has no weight data yet.
+// Box for a stage count. netKg/grossKg are null when there is no weight data for it yet.
 export function calcPumpBox(series: string, stages: number, column: string | null = null) {
   const s = PUMP_STAGE_DATA[series];
   if (!s) return null;
   const t = lengthTableFor(s, stages, column);
   const tubeLen = t.base + t.perStage * stages + t.tubeOffset;
-  const w = s.weight;
-  const netKg = w
-    ? Math.round((w.basePumpWt + (stages - 1) * w.wtPerStage + w.baseTubeWt + (stages - 1) * w.tubeWtPerStage) * 1000) / 1000
-    : null;
+  const weight = stageWeight(s, stages, column);
   return {
     L: Math.round(tubeLen),
     W: s.tubeMm,
     H: s.tubeMm,
-    netKg,
-    grossKg: netKg !== null && w ? Math.round((netKg + w.packingKg) * 1000) / 1000 : null,
+    netKg: weight?.netKg ?? null,
+    grossKg: weight?.grossKg ?? null,
   };
 }

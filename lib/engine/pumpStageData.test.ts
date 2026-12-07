@@ -1,6 +1,6 @@
 // Spot checks of the stage formulas against Yagnik's
 // SLEKA PUMP LENGTH & TUBE LENGTH_30.10.2026 Excel. Run: npx tsx lib/engine/pumpStageData.test.ts
-import { pumpLength, calcPumpBox } from './pumpStageData';
+import { pumpLength, calcPumpBox, hasStageWeight } from './pumpStageData';
 
 // [series, stages, column (null = no column in the code), Excel pump length, Excel tube length]
 const CASES: [string, number, string | null, number, number][] = [
@@ -29,5 +29,33 @@ for (const [series, stages, column, pump, tube] of CASES) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${series} ${stages} stg ${column ?? ''}`.padEnd(26) +
     `pump ${p} (Excel ${pump})  box ${L} (Excel tube ${tube})`);
 }
-console.log(`\n${CASES.length - failed}/${CASES.length} passed`);
+// Net weight from the REV01.2026.11.13 Excel's TOTAL WEIGHT column (SK02-03 and
+// SK05 tabs), gross = net + 1 kg packing. null: no weight in the Excel, entered by hand.
+// [label, series, stages, column, Excel total weight]
+const WEIGHT_CASES: [string, string, number, string | null, number | null][] = [
+  // Bangladesh order, plan #122
+  ['SK05-17-NK4X4-30NC', 'SK05', 17, '4X4', 7.786],
+  ['SK02-18-NK4X4-30NC', 'SK02', 18, '4X4', 7.424],
+  ['SK05-21-NK4X4-30NC', 'SK05', 21, '4X4', 9.178],
+  ['SK02-23-NK4X4-30NC', 'SK02', 23, '4X4', 9.859],
+  ['SK02 first row',     'SK02', 3,  null,  3.419],
+  ['SK02 last row',      'SK02', 33, null,  15.279],
+  ['SK03 (SK02-03 tab)', 'SK03', 20, '4X4', 8.508],
+  ['SK05 4 C.S.',        'SK05', 34, null,  12.516],
+  ['SK05 last row',      'SK05', 60, '4X4', 21.564],
+  ['SK02 4 C.S.',        'SK02', 40, null,  null],
+  ['SK05 6X4',           'SK05', 65, '6X4', null],
+  ['SK05 6X4 at 60',     'SK05', 60, '6X4', null],
+  ['SK02 below table',   'SK02', 2,  null,  null],
+];
+for (const [label, series, stages, column, total] of WEIGHT_CASES) {
+  const box = calcPumpBox(series, stages, column);
+  const gross = total === null ? null : Math.round((total + 1) * 1000) / 1000;
+  const ok = box?.netKg === total && box?.grossKg === gross && hasStageWeight(series, stages, column) === (total !== null);
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}`.padEnd(30) + `net ${box?.netKg} gross ${box?.grossKg} (Excel ${total})`);
+}
+
+const total = CASES.length + WEIGHT_CASES.length;
+console.log(`\n${total - failed}/${total} passed`);
 if (failed > 0) process.exit(1);

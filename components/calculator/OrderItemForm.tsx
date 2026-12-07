@@ -78,8 +78,9 @@ const emptyRow = (): Omit<OrderItem, 'palletFamily'> & { palletFamily: string } 
 
 // Stage families: box size and net weight follow the stage count (and the pump
 // column in the item code, e.g. NK6X6). Without a valid count they are cleared,
-// so the line stays incomplete until it is entered. Series without weight data
-// (SK02, SK03, SK05) fill only the box; gross weight is typed by hand.
+// so the line stays incomplete until it is entered. Where there is no weight
+// data (SK02/SK03 past 33 stages, SK05 past 60, their 6X4 column) only the box
+// is filled; gross weight is typed by hand.
 // Other families drop any stage count and keep their manual values.
 function applyStages(row: OrderItem): OrderItem {
   const series = stageSeriesFor(row.palletFamily);
@@ -165,14 +166,15 @@ export function codeWarning(row: OrderItem): string | null {
     return `${stages} stages is outside ${MIN_STAGES}–${MAX_STAGES} — check the code, or enter Stages by hand.`;
   }
   const series = stageSeriesFor(parts.series);
-  if (series && !hasStageWeight(series) && row.boxLengthMm > 0 && row.grossWeightKg <= 0) {
-    return `No weight data for ${parts.series} yet — box filled from the length table; enter gross kg/box by hand.`;
+  if (series && !hasStageWeight(series, row.stages, pumpColumnFromCode(row.productCode)) && row.boxLengthMm > 0 && row.grossWeightKg <= 0) {
+    const what = row.stages !== undefined && hasStageWeight(series) ? `${parts.series} at ${row.stages} stages` : parts.series;
+    return `No weight data for ${what} yet — box filled from the length table; enter gross kg/box by hand.`;
   }
   return null;
 }
 
 // Fills Family and Stages (and so the box) from the code. Families without a
-// stage formula (e.g. SK05) get only their Family; the box stays manual.
+// stage formula (not in PARSE_FAMILIES) get only their Family; the box stays manual.
 // Returns null unless the line is a pump with a known family.
 function parsePumpItem(row: OrderItem): OrderItem | null {
   if (row.productType !== 'pump') return null;
@@ -200,7 +202,8 @@ function parsePumpItem(row: OrderItem): OrderItem | null {
 // formula), not only the Family; the gross field is highlighted only then
 function boxFromCode(row: OrderItem): boolean {
   const series = stageSeriesFor(row.palletFamily);
-  return row.productType.startsWith('motor-') || (series !== null && hasStageWeight(series));
+  return row.productType.startsWith('motor-')
+    || (series !== null && hasStageWeight(series, row.stages, pumpColumnFromCode(row.productCode)));
 }
 
 // Quantity is a whole number of boxes. A decimal is kept as typed (not silently
@@ -230,8 +233,8 @@ interface ImportResult {
 // Builds lines from imported (code, qty) pairs exactly as if each code had been
 // pasted into a new line. A line whose box can't be filled from its code, or
 // whose quantity isn't a whole number above 0, is skipped with a reason. A line
-// whose box is filled but whose series has no weight data (SK02, SK03, SK05) is
-// imported and listed, so its gross weight can be typed in.
+// whose box is filled but has no weight data for its stage count (e.g. SK02
+// past 33 stages) is imported and listed, so its gross weight can be typed in.
 function linesFromImport(entries: { code: string; qty: number; sheetRow: number }[]): ImportResult {
   const rows: OrderItem[] = [];
   const skipped: string[] = [];
